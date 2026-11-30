@@ -7,26 +7,61 @@ API REST simplificada para um banco digital: gestão básica de contas, transfer
 - Java 17
 - Spring Boot 3.3.5 (Web, Data JPA, Validation)
 - H2 (em memória)
+- RabbitMQ (fila de notificações simuladas)
 - springdoc-openapi (Swagger UI)
 - Maven
 - JUnit 5 + Mockito
 
 ## Como rodar
 
-Pré-requisitos: JDK 17+ e Maven 3.8+.
+### Com Docker
+
+Pré-requisito: Docker com Docker Compose.
 
 ```bash
 cd banco-digital
-mvn spring-boot:run
+docker compose up --build -d
 ```
+
+O comando inicia a API e o RabbitMQ. Para encerrar, execute `docker compose down`.
+Se necessário, altere as portas do host com as variáveis `APP_PORT`,
+`RABBITMQ_PORT` e `RABBITMQ_MANAGEMENT_PORT`.
+
+Por exemplo, se as portas padrão estiverem ocupadas:
+
+```bash
+APP_PORT=18082 RABBITMQ_PORT=25672 RABBITMQ_MANAGEMENT_PORT=25673 \
+  docker compose up --build -d
+```
+
+Nesse caso, a API estará em `http://localhost:18082` e o console do RabbitMQ em
+`http://localhost:25673`. Para acompanhar a inicialização e as notificações,
+execute `docker compose logs -f app`.
 
 Após iniciar:
 
 - Swagger UI: http://localhost:8080/swagger-ui.html
 - Documentação OpenAPI (JSON): http://localhost:8080/v3/api-docs
 - Console do H2: http://localhost:8080/h2-console (JDBC URL `jdbc:h2:mem:bancodb`, usuário `sa`, senha vazia)
+- Console do RabbitMQ: http://localhost:15672 (usuário e senha `guest`)
 
 Ao iniciar, 5 clientes são carregados automaticamente (ver `config/DataSeeder.java`). Para desativar, use `banco.seed.enabled=false`.
+
+### Sem Docker para a API
+
+Pré-requisitos: JDK 17+, Maven 3.8+ e RabbitMQ em `localhost:5672`.
+
+```bash
+docker compose up -d rabbitmq
+mvn spring-boot:run
+```
+
+Para usar outra instalação do RabbitMQ, configure as propriedades
+`spring.rabbitmq.host`, `spring.rabbitmq.port`, `spring.rabbitmq.username` e
+`spring.rabbitmq.password`. O projeto usa `.mvn/settings.xml` para acessar o
+Maven Central sem o espelho configurado no `~/.m2/settings.xml`. Execute os
+comandos Maven a partir da raiz do projeto. Na IDE, se necessário, selecione
+`.mvn/settings.xml` como arquivo de configurações e recarregue o projeto.
 
 ### Executar os testes
 
@@ -63,7 +98,7 @@ Erros são retornados como `ProblemDetail` (RFC 7807):
 
 - Após a transferência, o serviço publica um `TransferCompletedEvent` (Spring `ApplicationEventPublisher`).
 - O `TransferNotificationListener` escuta com `@TransactionalEventListener(phase = AFTER_COMMIT)`. Assim, a notificação só é enviada se a transação foi confirmada. Uma transferência revertida não gera notificação.
-- O canal de notificação é a interface `NotificationService`. A implementação atual (`LoggingNotificationService`) apenas registra em log. O enunciado não define o canal (e-mail, push, SMS), então a troca por um canal real é um ponto de extensão.
+- A implementação `RabbitNotificationService` publica o evento na fila durável `transfer-notifications` do RabbitMQ. O consumidor lê a mensagem e registra uma notificação simulada em log; nenhum e-mail, SMS ou push é enviado.
 
 ### Camadas
 
@@ -87,7 +122,8 @@ Erros são retornados como `ProblemDetail` (RFC 7807):
 ## Limitações e trabalho futuro
 
 - Não há chave de idempotência: um cliente que reenviar a mesma requisição por timeout gerará uma segunda transferência. Próximo passo natural: header `Idempotency-Key`.
-- Não há política de retry nem circuit breaker para o canal de notificação. Uma falha no envio hoje não é reprocessada. Uma evolução seria usar uma outbox transacional.
+- A publicação ocorre após o commit, mas não é atômica com ele: se o RabbitMQ estiver indisponível ou a aplicação parar antes da publicação, a transferência permanece concluída e a notificação pode ser perdida. Não há outbox transacional nem confirmação de publicação.
+- A fila é durável, mas o Docker Compose não configura volume persistente para o RabbitMQ; remover o contêiner apaga seus dados.
 - Não há autenticação nem autorização.
 - O banco é H2 em memória, então os dados não persistem entre execuções. Para produção, troque para PostgreSQL e use migrações (Flyway).
 - Não há cache nem rate limiting.
